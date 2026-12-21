@@ -84,13 +84,23 @@ python evaluation_WaDCD.py \
     --wavelet-combine-mode sum
 ```
 
+## Pretrained Weights
+
+For convenience, we provide pretrained weights for WaDCD . These weights can be used for rapid inference and further experimentation:
+
+- **MVTec-AD Pretrained Weights:**
+  Download from [Google Drive]()
+
+- **VisA Pretrained Weights:**
+  Download from [Google Drive]()
+
 ---
 
 ## Results
 
 The performance of WaDCD on MVTec-AD and VisA is reported in the table below.
 
-The following results are obtained from our best trained models. Since our experiments were primarily conducted on the **MVTec-AD** dataset, we provide the corresponding pretrained weights for **WaDCD UNet_L** to facilitate evaluation and reproducibility. The pretrained weights can be downloaded from [here](https://github.com/SDUSTVIGroup/WaDCD/releases/download/v1.0/WaDCD_mvtec_UNet_L.pt).
+Below are the performances of WaDCD on the MVTec-AD and VisA datasets using the best trained models (provided weights). These results illustrate the high efficacy of WaDCD in detecting anomalies in a multi-class UAD setting.
 
 | Dataset | I-AUROC | I-AP | I-f1max | P-AUROC | P-AP | P-f1max | P-AUPRO |
 |---|---:|---:|---:|---:|---:|---:|---:|
