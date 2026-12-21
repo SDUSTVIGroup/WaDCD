@@ -94,8 +94,8 @@ The following results are obtained from our best trained models. Since our exper
 
 | Dataset | I-AUROC | I-AP | I-f1max | P-AUROC | P-AP | P-f1max | P-AUPRO |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| MVTec-AD | 99.1 | 99.7 | 98.5 | 98.9 | 77.4 | 71.9 | 94.5 |
-| VisA | 96.0 | 96.8 | 92.3 | 98.5 | 53.0 | 51.9 | 91.3 |
+| MVTec-AD | 99.3 | 99.8 | 98.9 | 98.9 | 77.6 | 72.0 | 95.0 |
+| VisA | 95.7 | 96.6 | 92.4 | 98.8 | 54.2 | 52.8 | 91.0 |
 
 ---
 
