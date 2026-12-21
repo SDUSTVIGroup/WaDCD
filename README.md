@@ -9,7 +9,8 @@
 ## Approach
 
 <img width="1714" height="818" alt="framework1" src="https://github.com/user-attachments/assets/ef99f207-8c56-44ee-b34a-9b0ddb7faab5" />
-<img width="1705" height="864" alt="framework2" src="https://github.com/user-attachments/assets/0056ae0a-6539-4142-b57c-04a5feab8099" />
+<img width="1777" height="739" alt="framework2" src="https://github.com/user-attachments/assets/6b57449b-4dc6-4844-bf5e-745f53bd0ec2" />
+
 
 
 
