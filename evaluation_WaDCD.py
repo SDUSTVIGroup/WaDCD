@@ -274,25 +274,28 @@ def evaluation(args):
 
     latent_size = int(args.center_size) // 8
     in_ch = 5 if getattr(args, 'freq_channel', False) else 4
+    ncls = getattr(args, "ncls_override", None) or args.num_classes
     base_model = UNET_models[args.model_size](
         latent_size=latent_size,
-        ncls=args.num_classes,
+        ncls=ncls,
         in_channels=in_ch,
     )
 
     use_mffa = getattr(args, "use_wavelet_mffa", False)
     use_sdem = getattr(args, "use_wavelet_sdem_gate", False)
+    use_wave_branch = getattr(args, "use_wavelet_branch", False)
     # Auto-detect: only wrap if checkpoint actually has wavelet keys
     ckpt_has_wavelet = any("mffa" in k or "sdem" in k or "dod_head" in k
                            or "wgdrb" in k for k in ckpt_state.keys())
-    if (use_mffa or use_sdem) and not ckpt_has_wavelet:
-        use_mffa = False; use_sdem = False
-    if use_mffa or use_sdem:
+    if (use_mffa or use_sdem or use_wave_branch) and not ckpt_has_wavelet:
+        use_mffa = False; use_sdem = False; use_wave_branch = False
+    if use_mffa or use_sdem or use_wave_branch:
         model = WaveletDoDPredictor(
             base_model,
             use_mffa=use_mffa,
             use_sdem_gate=use_sdem,
             combine_mode=getattr(args, "wavelet_combine_mode", "sum"),
+            use_wavelet_branch=use_wave_branch,
         )
     else:
         model = base_model
@@ -321,6 +324,13 @@ def evaluation(args):
     model.eval()  # important!
     model.to(device)
     print('model loaded')
+
+    dinobank = None
+    if getattr(args, "dinobank_path", ""):
+        from tools.dinobank import DinoBank, fuse as dinobank_fuse
+        dinobank = DinoBank().load(args.dinobank_path)
+        print(f"[WaDCD Eval] dinobank loaded: {dinobank.bank.shape[0]} patches, "
+              f"scale {dinobank.scale:.4f}, alpha {args.dinobank_alpha}")
 
 
     print('=='*30)
@@ -356,11 +366,15 @@ def evaluation(args):
         latent_samples_s = []
         x0_s = []
         segmentation_s = []
+        bank_maps_s = []
         
         if args.dataset=='mvtec':
             test_dataset = MVTECDataset('test', object_class=category, rootdir=args.data_dir, transform=transform, normal=False, anomaly_class=args.anomaly_class, image_size=args.image_size, center_size=args.actual_image_size, center_crop=args.center_crop)
         elif args.dataset=='visa':
             test_dataset = VISADataset('test', object_class=category, rootdir=args.data_dir, transform=transform, normal=False, anomaly_class=args.anomaly_class, image_size=args.image_size, center_size=args.actual_image_size, center_crop=args.center_crop)
+        elif args.dataset=='realiad':
+            from RealIADDataLoader import RealIADDataset
+            test_dataset = RealIADDataset('test', object_class=category, rootdir=args.data_dir, transform=transform, normal=False, anomaly_class=args.anomaly_class, image_size=args.image_size, center_size=args.actual_image_size, center_crop=args.center_crop)
         else:
             from MPDDDataLoader import MPDDDataset
             test_dataset = MPDDDataset('test', object_class=category, rootdir=args.data_dir, transform=transform, normal=False, anomaly_class=args.anomaly_class, image_size=args.image_size, center_size=args.actual_image_size, center_crop=args.center_crop)
@@ -370,6 +384,10 @@ def evaluation(args):
             with torch.no_grad():
                 # Map input images to latent space + normalize latents:
                 x = x.to(device)
+                if dinobank is not None:
+                    xu = (((x.detach().cpu().numpy().transpose(0, 2, 3, 1)) * 0.5 + 0.5)
+                          * 255).clip(0, 255).astype(np.uint8)
+                    bank_maps_s += [b for b in dinobank.score(xu)]
                 encoded = vae.encode(x).latent_dist.mean.mul_(0.18215)
                 if getattr(args, 'freq_channel', False):
                     hf = bhpf_highfreq_map(x, cutoff=args.freq_cutoff, order=args.freq_order)
@@ -394,13 +412,22 @@ def evaluation(args):
                 x0 = vae.decode(encoded[:, :4] / 0.18215).sample 
 
             segmentation_s += [_seg.squeeze() for _seg in seg]
-            encoded_s += [_encoded.unsqueeze(0) for _encoded in encoded]
-            image_samples_s += [_image_samples.unsqueeze(0) for _image_samples in image_samples]
-            latent_samples_s += [_latent_samples.unsqueeze(0) for _latent_samples in latent_samples]
-            x0_s += [_x0.unsqueeze(0) for _x0 in x0]
+            # Keep per-image tensors on CPU: a Real-IAD category can contain
+            # thousands of images, and retaining decoded images on the GPU
+            # exhausts memory before the metrics are computed.
+            encoded_s += [_encoded.cpu().unsqueeze(0) for _encoded in encoded]
+            image_samples_s += [_image_samples.cpu().unsqueeze(0) for _image_samples in image_samples]
+            latent_samples_s += [_latent_samples.cpu().unsqueeze(0) for _latent_samples in latent_samples]
+            x0_s += [_x0.cpu().unsqueeze(0) for _x0 in x0]
 
         print(category)        
         anomaly_maps = calculate_anomaly_maps(x0_s, encoded_s,  image_samples_s, latent_samples_s, center_size=args.center_size, args=args)
+        if dinobank is not None:
+            fused = dinobank_fuse(anomaly_maps['anomaly_geometric'],
+                                  np.stack(bank_maps_s, axis=0),
+                                  alpha=args.dinobank_alpha)
+            anomaly_maps['anomaly_fcap'] = fused       # fused map (geo^(1-a) * bank^a)
+            anomaly_maps['anomaly_dinobank'] = fused   # alias
         metrics_dict = evaluate_anomaly_maps(anomaly_maps, np.stack(segmentation_s, axis=0))
         # 记录本类用于汇总的指标（从指定 report_key 选择）；默认 anomaly_geometric
         if not hasattr(args, 'dataset_summary'):
@@ -436,7 +463,7 @@ def evaluation(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dataset", type=str, choices=['mvtec','visa','mpdd'], default="mvtec")
+    parser.add_argument("--dataset", type=str, choices=['mvtec','visa','mpdd','realiad'], default="mvtec")
     parser.add_argument("--data-dir", type=str, default='./mvtec-dataset/')
     parser.add_argument("--model-size", type=str, choices=['UNet_XS','UNet_S', 'UNet_M', 'UNet_L', 'UNet_XL'], default='UNet_L')
     parser.add_argument("--image-size", type=int, default= 288)
@@ -445,6 +472,10 @@ if __name__ == "__main__":
     parser.add_argument("--vae-type", type=str, choices=["ema", "mse"], default="ema")  # Choice doesn't affect training
     parser.add_argument("--num-workers", type=int, default=4)
     parser.add_argument("--object-category", type=str, default='all')
+    parser.add_argument("--only-categories", type=str, default='', help="comma separated subset of categories to evaluate")
+    parser.add_argument("--ncls-override", type=int, default=None,
+                        help="Build the UNet with this class-embedding count instead of args.num_classes; "
+                             "needed for zero-shot cross-domain evaluation, e.g. a MVTec model (15) on VisA (12).")
     parser.add_argument("--model-path", type=str, default='.')
     parser.add_argument("--anomaly-class", type=str, default='all')
     parser.add_argument("--reverse-steps", type=int, default=20)
@@ -460,7 +491,9 @@ if __name__ == "__main__":
     parser.add_argument("--freq-cutoff", type=int, default=40)
     parser.add_argument("--freq-order", type=int, default=2)
     # 新增：选择用于数据集汇总的异常图键
-    parser.add_argument("--report-key", type=str, choices=['anomaly_geometric','anomaly_aritmetic','latent_discrepancy','image_discrepancy'], default='anomaly_geometric')
+    parser.add_argument("--report-key", type=str, choices=['anomaly_geometric','anomaly_aritmetic','latent_discrepancy','image_discrepancy','anomaly_dinobank','anomaly_fcap'], default=None, help='Map used for the dataset summary; defaults to anomaly_fcap when a bank is given, else anomaly_geometric')
+    parser.add_argument("--dinobank-path", type=str, default="", help="Path to a DINOv2 memory bank .pt; adds anomaly_dinobank to the evaluated maps")
+    parser.add_argument("--dinobank-alpha", type=float, default=0.3, help="Modulation exponent of the geometric FCAP fusion")
     # 新增：宏平均结果保存路径（CSV）。留空则保存到 results_dir/summary_{report_key}.csv
     parser.add_argument("--save-summary", type=str, default="")
     # 新增：显式指定本地 VAE 目录（包含 config.json 与权重文件），优先离线加载
@@ -472,6 +505,9 @@ if __name__ == "__main__":
     parser.add_argument("--use-wavelet-sdem-gate", type=lambda v: True if v.lower() in ('yes','true','t','y','1') else False,
                         default=False,
                         help="是否在 Wavelet DoD Predictor 上叠加 SDEM-style 细节门控")
+    parser.add_argument("--use-wavelet-branch", type=lambda v: True if v.lower() in ('yes','true','t','y','1') else False,
+                        default=False,
+                        help="消融用：关闭 SDEM 门控时仍保留 wavelet DoD 残差分支")
     parser.add_argument("--wavelet-type", type=str, choices=["haar", "db2"], default="haar",
                         help="小波类型：haar（默认）或 db2")
     parser.add_argument("--gamma-lat", type=float, default=0.2,
@@ -490,6 +526,8 @@ if __name__ == "__main__":
         args.num_classes = 12
     elif args.dataset == 'mpdd':
         args.num_classes = 6
+    elif args.dataset == 'realiad':
+        args.num_classes = 30
     args.results_dir = f"./WaDCD_{args.dataset}_{args.object_category}_{args.model_size}_{args.center_size}"
     if args.center_crop:
         args.results_dir += "_CenterCrop"
@@ -539,7 +577,21 @@ if __name__ == "__main__":
             "metal_plate",
             "tubes"
             ]
+    elif args.object_category=='all' and args.dataset=='realiad':
+        from RealIADDataLoader import CATEGORIES
+        args.categories = list(CATEGORIES)
     else:
         args.categories = [args.object_category]
+
+    # Optional subset, e.g. --only-categories pcb,usb (for splitting across GPUs).
+    if getattr(args, 'only_categories', ''):
+        wanted = [c.strip() for c in args.only_categories.split(',') if c.strip()]
+        unknown = [c for c in wanted if c not in args.categories]
+        if unknown:
+            raise SystemExit(f"Unknown categories: {unknown}")
+        args.categories = wanted
         
+    if getattr(args, "report_key", None) is None:
+        args.report_key = ("anomaly_fcap" if getattr(args, "dinobank_path", "")
+                           else "anomaly_geometric")
     evaluation(args)
