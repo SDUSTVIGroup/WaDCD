@@ -64,13 +64,11 @@ torchrun train_WaDCD.py \
 
 ## Training-free Memory Bank
 
-We release the global DINOv2 patch memory banks used in the paper as release
-assets (same configuration: frozen DINOv2 ViT-B/14, layers 8 & 11, 3x3
-average pooling, 1536-d, 32 patches/image, max 30,000 patches, seed 0,
-s99 calibrated on 10% held-out training normals):
+We provide the DINOv2 patch memory banks used in the paper for direct
+evaluation without rebuilding::
 
-- MVTec-AD: [dino_bank_mvtec_p32.pt]()
-- VisA: [dino_bank_visa_p32.pt]()
+- MVTec-AD: 
+- VisA: 
 
 DINOv2 ViT-B/14 backbone weights:
 https://dl.fbaipublicfiles.com/dinov2/dinov2_vitb14/dinov2_vitb14_pretrain.pth
