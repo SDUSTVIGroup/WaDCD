@@ -67,8 +67,8 @@ torchrun train_WaDCD.py \
 We provide the DINOv2 patch memory banks used in the paper for direct
 evaluation without rebuilding::
 
-- MVTec-AD: 
-- VisA: 
+- MVTec-AD: [dino_bank_mvtec_p32.pt](https://github.com/SDUSTVIGroup/WaDCD/releases/download/v1.0-memory-bank/dino_bank_mvtec_p32.pt)
+- VisA: [dino_bank_visa_p32.pt](https://github.com/SDUSTVIGroup/WaDCD/releases/download/v1.0-memory-bank/dino_bank_visa_p32.pt)
 
 DINOv2 ViT-B/14 backbone weights:
 https://dl.fbaipublicfiles.com/dinov2/dinov2_vitb14/dinov2_vitb14_pretrain.pth
