@@ -5,10 +5,12 @@ torch.backends.cudnn.allow_tf32 = True
 import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader
+from torch.utils.data.distributed import DistributedSampler
 from torchvision import transforms
 import numpy as np
 from collections import OrderedDict
 import json
+import re
 from time import time
 from PIL import Image
 from copy import deepcopy
@@ -198,18 +200,44 @@ def main(args):
     torch.cuda.set_device(device)
     print(f"Starting rank={rank}, seed={seed}, world_size={dist.get_world_size()}.")
 
+    # Optional resume: continue an interrupted run from an epoch-N.pt checkpoint.
+    resume_ckpt = None
+    start_epoch = 1
+    if getattr(args, "resume_from", None):
+        resume_ckpt = torch.load(args.resume_from, map_location="cpu", weights_only=False)
+        m = re.search(r"epoch-(\d+)\.pt$", os.path.basename(args.resume_from))
+        if m is None:
+            raise ValueError("--resume-from must point to an epoch-<N>.pt checkpoint")
+        start_epoch = int(m.group(1)) + 1
+        if "args" in resume_ckpt:
+            src = resume_ckpt["args"]
+            for k in ("lambda_hf", "_hf_ratio_ema", "_last_auto_update_step"):
+                if hasattr(src, k):
+                    setattr(args, k, getattr(src, k))
+
     # Setup an experiment folder:
     if rank == 0:
-        os.makedirs(args.results_dir, exist_ok=True)  # Make results folder (holds all experiment subfolders)
-        
-        with open(f'{args.results_dir}/args.txt', 'w') as f:
-            json.dump(args.__dict__, f, indent=2)
-        experiment_index = len(glob(f"{args.results_dir}/*"))
-        experiment_dir = f"{args.results_dir}/{experiment_index:03d}-{args.model_size.replace('/', '-')}"  # Create an experiment folder
-        checkpoint_dir = f"{experiment_dir}/checkpoints"  # Stores saved model checkpoints
-        os.makedirs(checkpoint_dir, exist_ok=True)
+        if resume_ckpt is not None:
+            experiment_dir = os.path.dirname(os.path.dirname(os.path.abspath(args.resume_from)))
+            checkpoint_dir = os.path.join(experiment_dir, "checkpoints")
+            os.makedirs(checkpoint_dir, exist_ok=True)
+            with open(os.path.join(experiment_dir, "args_resume.txt"), "w") as f:
+                json.dump(args.__dict__, f, indent=2)
+        else:
+            os.makedirs(args.results_dir, exist_ok=True)  # Make results folder (holds all experiment subfolders)
+
+            with open(f'{args.results_dir}/args.txt', 'w') as f:
+                json.dump(args.__dict__, f, indent=2)
+            experiment_index = len(glob(f"{args.results_dir}/*"))
+            experiment_dir = f"{args.results_dir}/{experiment_index:03d}-{args.model_size.replace('/', '-')}"  # Create an experiment folder
+            checkpoint_dir = f"{experiment_dir}/checkpoints"  # Stores saved model checkpoints
+            os.makedirs(checkpoint_dir, exist_ok=True)
         logger = create_logger(experiment_dir)
-        logger.info(f"Experiment directory created at {experiment_dir}")
+        if resume_ckpt is not None:
+            logger.info(f"Resuming from {args.resume_from} (start_epoch={start_epoch}, "
+                        f"lambda_hf={args.lambda_hf:.4f})")
+        else:
+            logger.info(f"Experiment directory created at {experiment_dir}")
     else:
         logger = create_logger(None)
 
@@ -225,19 +253,25 @@ def main(args):
     # Wavelet DoD Predictor 外壳：可选 MFFA 和/或 SDEM gate (WGDRB)
     use_mffa = getattr(args, "use_wavelet_mffa", False)
     use_sdem = getattr(args, "use_wavelet_sdem_gate", False)
-    if use_mffa or use_sdem:
+    use_wave_branch = getattr(args, "use_wavelet_branch", False)
+    if use_mffa or use_sdem or use_wave_branch:
         model = WaveletDoDPredictor(
             base_model,
             use_mffa=use_mffa,
             use_sdem_gate=use_sdem,
             combine_mode=getattr(args, "wavelet_combine_mode", "sum"),
+            use_wavelet_branch=use_wave_branch,
         )
     else:
         model = base_model
         
 
     # 预训练加载（鲁棒映射）
-    if not args.from_scratch:
+    if resume_ckpt is not None:
+        msg = model.load_state_dict(resume_ckpt["model"], strict=True)
+        if rank == 0:
+            logger.info(f"Resumed model weights from {args.resume_from}")
+    elif not args.from_scratch:
         try:
             ckpt = torch.load(args.pretrained, map_location="cpu")
             sd = None
@@ -331,9 +365,21 @@ def main(args):
     elif args.dataset=='mpdd':
         from MPDDDataLoader import MPDDDataset
         dataset = MPDDDataset('train', object_class=args.object_category, rootdir=args.data_dir, transform=transform, image_size=args.image_size,  center_size=args.center_size, augment=args.augmentation, center_crop=args.center_crop)
+    elif args.dataset=='realiad':
+        from RealIADDataLoader import RealIADDataset
+        dataset = RealIADDataset('train', object_class=args.object_category, rootdir=args.data_dir, transform=transform, image_size=args.image_size,  center_size=args.center_size, augment=args.augmentation, center_crop=args.center_crop)
        
     batch_size = args.global_batch_size // dist.get_world_size()
-    loader = DataLoader(dataset, batch_size=batch_size, shuffle=True, num_workers=4, drop_last=False)
+    if dist.is_initialized() and dist.get_world_size() > 1:
+        # Standard DDP sharding: each rank sees a disjoint slice per epoch.
+        train_sampler = DistributedSampler(
+            dataset, num_replicas=dist.get_world_size(), rank=dist.get_rank(),
+            shuffle=True, drop_last=False)
+        loader = DataLoader(dataset, batch_size=batch_size, sampler=train_sampler,
+                            num_workers=4, drop_last=False)
+    else:
+        train_sampler = None
+        loader = DataLoader(dataset, batch_size=batch_size, shuffle=True, num_workers=4, drop_last=False)
     accumulation_steps = args.accumulation_steps
 
         
@@ -347,11 +393,15 @@ def main(args):
         num_warmup_steps=args.warmup_epochs,
         num_training_steps=args.epochs*1.5,
     )
+    if resume_ckpt is not None:
+        # The scheduler is stepped once per epoch; fast-forward to the resumed position.
+        for _ in range(start_epoch - 1):
+            scheduler.step()
 
     model.train()  # important! This enables embedding dropout for classifier-free guidance
 
     # Variables for monitoring/logging purposes:
-    train_steps = 0
+    train_steps = (start_epoch - 1) * len(loader) if resume_ckpt is not None else 0
     log_steps = 0
     running_loss = 0.0
     running_mse = 0.0
@@ -366,8 +416,10 @@ def main(args):
     logger.info(f"Training for {args.epochs} epochs...")
     
     initial_lambda_hf = args.lambda_hf
-    for epoch in range(1, args.epochs+1):
+    for epoch in range(start_epoch, args.epochs+1):
         logger.info(f"Beginning epoch {epoch}...")
+        if train_sampler is not None:
+            train_sampler.set_epoch(epoch)
         for ii, (x, _, y) in enumerate(loader):
             x = x.to(device)
             with torch.no_grad():
@@ -401,7 +453,7 @@ def main(args):
                 mask_ratios = np.random.uniform(low=0.0, high=args.mask_ratio, size = x.shape[0])
             else:
                 mask_ratio = args.mask_ratio
-                mask_ratios = [mask_ratio]*x.shape[0],
+                mask_ratios = [mask_ratio] * x.shape[0]
                 
             mask = random_mask(x, mask_ratios=mask_ratios, mask_patch_size=mask_patch_size)
     
@@ -572,7 +624,7 @@ def main(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dataset", type=str, choices=['mvtec','visa','mpdd'], default="mvtec")
+    parser.add_argument("--dataset", type=str, choices=['mvtec','visa','mpdd','realiad'], default="mvtec")
     parser.add_argument("--data-dir", type=str, default='./mvtec-dataset/')
     parser.add_argument("--model-size", type=str, choices=['UNet_XS','UNet_S', 'UNet_M', 'UNet_L', 'UNet_XL'], default='UNet_L')
     parser.add_argument("--image-size", type=int, default= 288)
@@ -596,6 +648,8 @@ if __name__ == "__main__":
     parser.add_argument("--augmentation", type=lambda v: True if v.lower() in ('yes','true','t','y','1') else False, default=True)
     parser.add_argument("--accumulation-steps", type=int, default=2)
     parser.add_argument("--pretrained", type=str, default='.')
+    parser.add_argument("--resume-from", type=str, default=None,
+                        help="Path to an epoch-<N>.pt checkpoint; continues in the same experiment dir")
     # 新增：显式指定本地 VAE 目录；若提供将优先离线加载
     parser.add_argument("--vae-path", type=str, default=None, help="本地 VAE 目录（含 config.json 与权重），如 ./sd-vae-ft-ema")
     # 频域通道（L2 in-channels 拼接）
@@ -636,6 +690,9 @@ if __name__ == "__main__":
                         choices=["unet-only", "wave-only", "sum"],
                         default="wave-only",
                         help="UNet 与 Wavelet DoD 的组合方式：unet-only / wave-only / sum")
+    parser.add_argument("--use-wavelet-branch", type=lambda v: True if v.lower() in ('yes','true','t','y','1') else False,
+                        default=False,
+                        help="消融用：关闭 SDEM 门控时仍保留 wavelet DoD 残差分支")
         # 自适应 λ_hf 控制强度：乘子夹紧与冷却间隔
     parser.add_argument("--auto-mult-min", type=float, default=0.98, help="每次自动更新的最小乘子（限制单次下降幅度）")
     parser.add_argument("--auto-mult-max", type=float, default=1.02, help="每次自动更新的最大乘子（限制单次上升幅度）")
@@ -650,6 +707,8 @@ if __name__ == "__main__":
         args.num_classes = 12
     elif args.dataset == 'mpdd':
         args.num_classes = 6
+    elif args.dataset == 'realiad':
+        args.num_classes = 30
     args.results_dir = f"./WaDCD_{args.dataset}_{args.object_category}_{args.model_size}_{args.center_size}"
     if args.center_crop:
         args.results_dir += "_CenterCrop"
