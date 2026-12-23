@@ -103,13 +103,11 @@ python evaluation_WaDCD.py \
 
 ## Pretrained Weights
 
-For convenience, we provide pretrained weights for WaDCD . These weights can be used for rapid inference and further experimentation:
+For convenience, we provide pretrained weights for WaDCD (UNet_L). These
+weights can be used for rapid inference and further experimentation:
 
-- **MVTec-AD Pretrained Weights:**
-  Download from [Google Drive]([WaDCD_mvtec_UNet_L.pt](https://github.com/SDUSTVIGroup/WaDCD/releases/download/v1.0/WaDCD_mvtec_UNet_L.pt))
-
-- **VisA Pretrained Weights:**
-  Download from [Google Drive]([WaDCD_VisA_UNet_L.pt](https://github.com/SDUSTVIGroup/WaDCD/releases/download/v1.0/WaDCD_VisA_UNet_L.pt))
+- **MVTec-AD**: [WaDCD_mvtec_UNet_L.pt](https://github.com/SDUSTVIGroup/WaDCD/releases/download/v1.0/WaDCD_mvtec_UNet_L.pt)
+- **VisA**: [WaDCD_VisA_UNet_L.pt](https://github.com/SDUSTVIGroup/WaDCD/releases/download/v1.0/WaDCD_VisA_UNet_L.pt)
 
 ---
 
