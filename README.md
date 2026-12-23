@@ -70,9 +70,7 @@ evaluation without rebuilding::
 - MVTec-AD: [dino_bank_mvtec_p32.pt](https://github.com/SDUSTVIGroup/WaDCD/releases/download/v1.0-memory-bank/dino_bank_mvtec_p32.pt)
 - VisA: [dino_bank_visa_p32.pt](https://github.com/SDUSTVIGroup/WaDCD/releases/download/v1.0-memory-bank/dino_bank_visa_p32.pt)
 
-DINOv2 ViT-B/14 backbone weights:
-https://dl.fbaipublicfiles.com/dinov2/dinov2_vitb14/dinov2_vitb14_pretrain.pth
-(place at `./weights/dinov2_vitb14_pretrain.pth`)
+DINOv2 ViT-B/14 backbone weights:[dinov2_vitb14_pretrain.pth](https://github.com/SDUSTVIGroup/WaDCD/releases/download/v1.0-memory-bank/dinov2_vitb14_pretrain.pth)
 
 ### Build a bank from scratch
 ```bash
