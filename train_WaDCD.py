@@ -662,7 +662,7 @@ if __name__ == "__main__":
     parser.add_argument("--lambda-hf", type=float, default=1.0, help="高频loss权重")
     parser.add_argument("--hf-warmup-steps", type=int, default=1000, help="高频权重线性预热步数 (0=禁用)")
         # 自适应 λ_hf 配置
-    parser.add_argument("--auto-lambda-hf", type=lambda v: True if v.lower() in ('yes','true','t','y','1') else False, default=False,
+    parser.add_argument("--auto-lambda-hf", type=lambda v: True if v.lower() in ('yes','true','t','y','1') else False, default=true,
                         help="是否根据 HF/LL 损失比自动调整 λ_hf（开启后覆盖预热行为）")
     parser.add_argument("--hf-target", type=float, default=1.2, help="期望的 HF/LL 损失比（>1 表示更重高频）")
     parser.add_argument("--lambda-hf-kp", type=float, default=0.001, help="自适应增益（对比误差的比例增益，乘法更新 exp(kp*err)）")
