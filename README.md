@@ -98,7 +98,9 @@ python evaluation_WaDCD.py \
     --noise-schedule-high linear \
     --dual-schedule-sampling true \
     --use-wavelet-sdem-gate true \
-    --wavelet-combine-mode sum
+    --wavelet-combine-mode sum \
+    --dinobank-path ./banks/dino_bank_mvtec_p32.pt \ # mvtec or visa
+    --dinobank-alpha 0.3
 ```
 
 ## Pretrained Weights
